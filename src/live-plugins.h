@@ -24,6 +24,8 @@
 //
 // Lua: live_library_call(42, page, x, h1, h2) -> status: bit 20 = 1 a finger touches the knob of n, 0 it lets go. The MPC records automation only
 //   from a knob that is touched. Every touch needs its end
+// Lua: live_library_call(43, page, x, h1, h2) -> (1, t0, t1, t2, t3): the text n would have with the value in bits 32-63, a float. Nothing is set. Parts as
+//   in cmd 35. Akai's and AIR's own plugins know it, others give 0
 // status 0 not in this firmware, -1 not the main thread, -2 another track or no plugin there, -3 another plugin now, or no such parameter
 #ifndef LIVE_PLUGINS_H
 #define LIVE_PLUGINS_H
@@ -51,6 +53,13 @@ constexpr PluginWord kPluginWords[] = {
 // The functions AudioPluginInstanceExtendedInformation has itself: a number is 0, its range 0 to 1, a curve has no points
 constexpr PluginWord kDisplayWords[] = {
     { 0x28, 1, 0x0f000400 }, { 0x28, 2, 0xd65f03c0 }, { 0x30, 1, 0x1e2e1001 }, { 0x30, 2, 0x0f000400 }, { 0x48, 1, 0xd2800000 }, { 0x48, 2, 0xd2800001 },
+};
+
+// AudioPluginInstanceExtendedParameterText, one more base of them: the text of a parameter for any value. The class itself has no code, so one of AIR's
+// is looked at: it keeps the value (s0) and the place for the text (x8)
+constexpr uint64_t kTextAt = 0x10;
+constexpr PluginWord kTextWords[] = {
+    { 0x10, 0, 0xd503233f }, { 0x10, 14, 0x1e204008 }, { 0x10, 20, 0xaa0803f5 },
 };
 
 // PluginProgram and InsertEffect listen to their plugin as a juce::AudioProcessorListener: a value, touched, let go. What their functions do first:
@@ -83,11 +92,12 @@ inline bool findWords(const char* mangled, const PluginWord (&words)[N])
 #endif
     return false;
 }
-inline bool g_displays = false;
+inline bool g_displays = false, g_texts = false;
 inline bool findPlugins()                               // after readRegions()
 {
     if (!findWords("N4juce14AudioProcessorE", kPluginWords)) return false;
     g_displays = findWords("38AudioPluginInstanceExtendedInformation", kDisplayWords);
+    g_texts = findWords("14H3MPCSynthBase", kTextWords);
     return true;
 }
 
@@ -125,17 +135,19 @@ inline bool isPlugin(uint64_t p)                        // the pointer has to be
     return true;
 }
 
-// The part of a plugin that knows what it shows, 0 = it has none
-inline uint64_t displaysOf(uint64_t p)
+// Another base of a plugin, 0 = it has none: 0 what it shows, 1 the texts of its parameters
+inline uint64_t partOf(uint64_t p, int which)
 {
-    static struct { uint64_t vt; int64_t at; } known[16] = {};
-    static int next = 0;
+    static struct { uint64_t vt; int64_t at; } all[2][16] = {};
+    static int nexts[2] = {};
+    auto& known = all[which];
+    int& next = nexts[which];
     const uint64_t vt = peek(p);
     if (!vt) return 0;
     for (const auto& k : known) if (k.vt == vt) return k.at ? p + (uint64_t)k.at : 0;
     int64_t top = 1, at = 0;
     if (!vstPeek(&top, (const void*)(uintptr_t)(vt - 16), 8)) return 0;
-    const int64_t in = baseAt(peek(vt - 8), "38AudioPluginInstanceExtendedInformation");
+    const int64_t in = baseAt(peek(vt - 8), which ? "40AudioPluginInstanceExtendedParameterText" : "38AudioPluginInstanceExtendedInformation");
     if (in >= 0)
     {
         int64_t back = 1;
@@ -352,6 +364,18 @@ inline void plugin(int cmd, int64_t page, int64_t x, int64_t h1, int64_t h2, int
         const uint64_t ear = set && (x >> 20 & 1) ? listenerOf(p) : 0;
         if (ear) ((void (*)(void*, void*, int, float))(uintptr_t)peek(peek(ear) + kSayValue))((void*)(uintptr_t)ear, self, n, to);
     }
+    else if (cmd == 43)
+    {
+        const uint32_t bits = (uint32_t)((uint64_t)x >> 32);
+        float at;
+        memcpy(&at, &bits, 4);
+        if (!(at >= 0.0f && at <= 1.0f)) { vals[0] = -3; return; }
+        const uint64_t texts = g_texts ? partOf((uint64_t)(uintptr_t)self, 1) : 0, fn = texts ? peek(peek(texts) + kTextAt) : 0;
+        vals[0] = fn && !(fn & 3) ? 1 : 0;
+        if (vals[0] != 1) return;
+        const HostString s = ((HostString (*)(void*, int, float))(uintptr_t)fn)((void*)(uintptr_t)texts, n, at);
+        copyText(s, part * 32, vals);
+    }
     else if (cmd == 42)
     {
         const uint64_t ear = listenerOf(p);
@@ -370,7 +394,7 @@ inline void plugin(int cmd, int64_t page, int64_t x, int64_t h1, int64_t h2, int
 inline void displays(int cmd, const Plugin& p, int64_t x, int64_t* vals)
 {
     if (!g_displays) { vals[0] = 0; return; }
-    const uint64_t self = displaysOf((uint64_t)(uintptr_t)p.self());
+    const uint64_t self = partOf((uint64_t)(uintptr_t)p.self(), 0);
     void* me = (void*)(uintptr_t)self;
     const int n = (int)(x >> 8 & 0xfff), what = (int)(x >> 20 & 15), part = (int)(x >> 24 & 15);
     auto fn = [&](uint64_t slot) { return (uintptr_t)peek(peek(self) + slot); };

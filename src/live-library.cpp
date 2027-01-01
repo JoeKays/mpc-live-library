@@ -78,7 +78,7 @@ extern "C" __attribute__((visibility("default"))) int live_library_call(void* L)
     unsigned char* func = lxFrame(L, kN);
     if (func == nullptr) return 0;
     int64_t cmd = 0, page = 0, vals[kN] = {};
-    if (!lxReadInt(func, 0, &cmd) || cmd < 0 || (cmd > 0 && cmd < 11) || cmd > 42 || !lxReadInt(func, 1, &page)) return 0;
+    if (!lxReadInt(func, 0, &cmd) || cmd < 0 || (cmd > 0 && cmd < 11) || cmd > 43 || !lxReadInt(func, 1, &page)) return 0;
     if (cmd > 23)
     {
         int64_t a = 0, b = 0, c = 0;

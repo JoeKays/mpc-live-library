@@ -56,7 +56,7 @@
 // Lua: live_library_call(31, Q-Link, n, 0, 0) -> (status, parameter, type, track): one assignment, -3 = no such
 // Lua: live_library_call(32, what, value, n, parameter) -> status: 0 mode, 1 LEARN, 2 Add, 3 Range, 4 behaviour, 5 remove assignment n of
 //   Q-Link `value`, only if it has this parameter
-// cmd 33-42: the plugins of a track, their parameters and what they show, see live-plugins.h
+// cmd 33-43: the plugins of a track, their parameters and what they show, see live-plugins.h
 #ifndef LIVE_LIBRARY_H
 #define LIVE_LIBRARY_H
 
@@ -64,7 +64,7 @@
 
 namespace livelib {
 
-constexpr int64_t kInterface = 6;                       // goes up with every new command. What is there never changes its meaning
+constexpr int64_t kInterface = 7;                       // goes up with every new command. What is there never changes its meaning
 
 // A std::shared_ptr<void> as the MPC returns it (libstdc++: object, control block, its use count an int at +8). Written out here, so
 // the C++ library this file is built with does not matter. The last reference is never ours; if it were, the object is kept.

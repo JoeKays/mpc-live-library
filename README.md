@@ -42,7 +42,8 @@ if ok then
     livelib.setRoute("output", 0, key, 9)      -- to output 1/2
     local p = livelib.plugin(0, key, 0)        -- the instrument of the track, 1-4 = insert effect; p.name, p.count
     if p then livelib.setParam(p, 0, 0.5) end  -- its first parameter, values are 0 to 1
-    -- livelib.touchParam(p, 0, true) before and false after: as a finger on the knob, so the MPC can record automation
+    -- livelib.paramTextAt(p, 0, 0.5) -> the text it would have at 0.5, for menus; nothing is set
+-- livelib.touchParam(p, 0, true) before and false after: as a finger on the knob, so the MPC can record automation
     -- livelib.displays(p), displayValues, displayText, displayCurve: meters, reductions and curves of Akai's and AIR's plugins
   end
   livelib.setMode("track")                     -- the Q-Links

@@ -40,7 +40,8 @@ namespace juce { struct AudioPluginInstance : AudioProcessor {
 struct AudioPluginInstanceExtendedInformation { virtual ~AudioPluginInstanceExtendedInformation() {} virtual int shows() { return 11; } virtual HostText showName(int i) { return HostText(i == 1 ? "Target Note" : i == 10 ? "EQ Curve" : "In Meter L"); } virtual int type(int i) { return i == 1 ? 1 : i == 10 ? 3 : 0; }
     virtual float now(int i) { return i == 2 ? INFINITY : level[i]; } virtual livelib::Range range(int i) { return i == 3 ? livelib::Range{ -1, 0 } : livelib::Range{ 0, 1 }; } virtual HostText says(int) { return HostText("C#3"); } virtual int picture(int) { return 0; }
     virtual livelib::Curve curve(int) { return { points.data(), points.size() }; } float level[11] = {}; std::vector<float> points = std::vector<float>(20); };
-struct J106Synth : juce::AudioPluginInstance, AudioPluginInstanceExtendedInformation { HostText getName() const override { return HostText("Jura"); } };
+struct AudioPluginInstanceExtendedParameterText { virtual ~AudioPluginInstanceExtendedParameterText() {} int mine = 77; virtual HostText textAt(int i, float v) { char t[80]; snprintf(t, sizeof t, "%d at %.2f of a menu with long lines %d", i, v, mine); return HostText(t); } };
+struct J106Synth : juce::AudioPluginInstance, AudioPluginInstanceExtendedParameterText, AudioPluginInstanceExtendedInformation { HostText getName() const override { return HostText("Jura"); } };
 struct HrBase { virtual ~HrBase() {} char pad[32] = {}; };
 struct HR_Effect : HrBase, juce::AudioPluginInstance { HostText getName() const override { return HostText("Half Speed"); } };
 struct OtherEffect { virtual ~OtherEffect() {} };
@@ -177,7 +178,7 @@ int main()
     }
     int64_t v[5] = {};
     call(0, v, 0); if (v[0] != 1 || v[1] != livelib::kInterface) { printf("version\n"); return 1; }
-    if (lua(10, 0, 0, 0, 0) || lua(43, 0, 0, 0, 0) || lua(-1, 0, 0, 0, 0) || lua(17, 0, 0, 0, 0, 4) || lua(17, 0, 0, 0, 0, 0x13, 1)) { printf("not refused\n"); return 1; }
+    if (lua(10, 0, 0, 0, 0) || lua(44, 0, 0, 0, 0) || lua(-1, 0, 0, 0, 0) || lua(17, 0, 0, 0, 0, 4) || lua(17, 0, 0, 0, 0, 0x13, 1)) { printf("not refused\n"); return 1; }
     Block* seq = new Block; Block* rec = new Block; Block* recorder = new Block; Block* head = new Block; Block* metro = new Block; Block* clip = new Block; Block* matrix = new Block;
     static MpcEngine* volatile engine; engine = new MpcEngine; static MpcEngine* volatile empty; empty = new MpcEngine;
     engine->at.put(0x5f8 - 8, seq); engine->at.put(0x4b8 - 8, clip); engine->at.put(0xa80 - 8, matrix); seq->put(0x698, recorder); recorder->put(0x778, head); head->put(0x130, rec); seq->put(0x690, metro);
@@ -420,6 +421,13 @@ int main()
         call(pp | id, v, 42, 20 << 8 | finger, a, b); if (v[0] != -3 || ear->down != 4) { printf("touched nothing\n"); return 1; } call(pp | id, v, 42, 5 << 8 | finger, a + 1, b); if (v[0] != -2 || ear->down != 4) { printf("touched another track\n"); return 1; }
         std::thread([&] { call(pp | id, v, 42, 4 << 8, a, b); }).join(); if (v[0] != -1 || ear->down != 4) { printf("let go on another thread\n"); return 1; }
         call(pp | id, v, 42, 4 << 8, a, b); if (v[0] != 1 || ear->down != -1) { printf("not let go\n"); return 1; }
+        // cmd 43: the text for another value
+        call(pp | id, v, 43, to(0.5f, 0, 6), a, b); if (v[0]) { printf("texts without the known functions\n"); return 1; }
+        livelib::g_texts = true; before = g_sets;
+        call(pp | id, v, 43, to(0.5f, 0, 6), a, b); if (v[0] != 1 || str() != "6 at 0.50 of a menu with long li" || g_sets != before || val[6] != 0) { printf("text for a value: %lld %s\n", (long long)v[0], str().c_str()); return 1; }
+        call(pp | id, v, 43, to(0.5f, 0, 6) | 1 << 24, a, b); if (str() != "nes 77") { printf("its second part: %s\n", str().c_str()); return 1; }
+        for (const float f : { -0.1f, 1.1f, NAN }) { call(pp | id, v, 43, to(f, 0, 6), a, b); if (v[0] != -3) { printf("text of no value\n"); return 1; } }
+        call(pp | id, v, 43, to(0.5f, 0, 20), a, b); if (v[0] != -3) { printf("text of no parameter\n"); return 1; }
         // cmd 38-41: what it shows
         const int64_t me = pp | id;
         call(me, v, 38, 0, a, b); if (v[0]) { printf("displays without the known functions\n"); return 1; }
@@ -444,6 +452,7 @@ int main()
         call(dp, v, 42, 2 | 7 << 8 | finger, da, db); if (v[0] != 1 || ear->down != 7 || ear->who != static_cast<juce::AudioPluginInstance*>(hr)) { printf("insert not touched\n"); return 1; }
         call(dp, v, 36, to(0.6f, 2, 7) | finger, da, db); if (ear->value != 0.6f || hr->value[7] != 0.6f) { printf("the insert did not hear it\n"); return 1; } call(dp, v, 42, 2 | 7 << 8, da, db); if (ear->down != -1) { printf("insert not let go\n"); return 1; }
         call(dp, v, 38, 2, da, db); if (v[0] != 1 || str() != "") { printf("a plugin without displays: %lld\n", (long long)v[0]); return 1; } call(dp, v, 39, 2, da, db); if (v[0] != -3) { printf("its numbers\n"); return 1; }
+        call(dp, v, 43, to(0.5f, 2, 1), da, db); if (v[0]) { printf("texts of a plugin without them\n"); return 1; }
         call(dp, v, 33, 4, da, db); if (v[0]) { printf("something that is no plugin: %lld\n", (long long)v[0]); return 1; }
         list->slots[1]->plugin = (uint64_t)hr; call(dp, v, 33, 2, da, db); if (v[0]) { printf("the wrong part of a plugin\n"); return 1; }
         list->slots[1] = nullptr; call(dp, v, 33, 2, da, db); if (v[0] != -2) { printf("an empty slot\n"); return 1; } call(dp, v, 33, 9, da, db); if (v[0] != -2) { printf("no such slot\n"); return 1; }

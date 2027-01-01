@@ -6,7 +6,7 @@
 -- A key is made from a track's name (M.key), so a changed list of tracks never hits the wrong one. A status is a number: 1 = done,
 -- 0 = not in this MPC OS, -1 = wrong thread, -2 = no such thing (another track, clip or value), -3 see there.
 return (function()
-  local M = { INTERFACE = 6, PATHS = { "/data/mpc-addins/live-library/live-library.so" } }
+  local M = { INTERFACE = 7, PATHS = { "/data/mpc-addins/live-library/live-library.so" } }
   local fn, file
   local function low(v) return v & 0xFFFFFFFF end
   local function ask(f, cmd, a, b, c, d)
@@ -168,6 +168,19 @@ return (function()
     local s = ""
     for part = 0, 3 do
       local r = raw(35, p.page, p.place | n << 8 | TEXT[what] << 20 | part << 24, p.a, p.b)
+      if r[1] ~= 1 then return nil, r[1] end
+      local piece = string.pack("<i8i8i8i8", r[2], r[3], r[4], r[5]):match("^%Z*")
+      s = s .. piece
+      if #piece < 32 then return s end
+    end
+    return (s:gsub("[\xC0-\xFF][\x80-\xBF]*$", ""))
+  end
+  -- The text the parameter would have with this value, nothing is set -> text, or nil, status (0 = this plugin cannot tell, as VSTs). With
+  -- M.paramInfo that makes the list of a menu: value = i / (steps - 1)
+  function M.paramTextAt(p, n, value)
+    local s, at = "", string.unpack("<I4", string.pack("<f", math.max(0, math.min(1, value)))) << 32
+    for part = 0, 3 do
+      local r = raw(43, p.page, p.place | n << 8 | part << 24 | at, p.a, p.b)
       if r[1] ~= 1 then return nil, r[1] end
       local piece = string.pack("<i8i8i8i8", r[2], r[3], r[4], r[5]):match("^%Z*")
       s = s .. piece
