@@ -69,3 +69,9 @@ scripts use. For a web page there is the [Live Web Server](https://github.com/Jo
 python build.py      # build/live-library.so for the MPC, with zig from the mpc-plugin-builder-sdk next to this repository
 sh test.sh           # Linux: stand-ins with the class names and offsets of the MPC, and the files with a real Lua
 ```
+
+## Not from Akai
+
+No software or firmware of Akai Professional or inMusic comes with it. The library only holds short patterns of instructions, to recognize a function
+of the MPC before it calls it. This project is not connected with Akai Professional or inMusic and not
+endorsed by them. Akai Professional and MPC are trademarks of inMusic Brands, Inc.
