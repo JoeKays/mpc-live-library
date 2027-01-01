@@ -56,6 +56,7 @@
 // Lua: live_library_call(31, Q-Link, n, 0, 0) -> (status, parameter, type, track): one assignment, -3 = no such
 // Lua: live_library_call(32, what, value, n, parameter) -> status: 0 mode, 1 LEARN, 2 Add, 3 Range, 4 behaviour, 5 remove assignment n of
 //   Q-Link `value`, only if it has this parameter
+// cmd 33-42: the plugins of a track, their parameters and what they show, see live-plugins.h
 #ifndef LIVE_LIBRARY_H
 #define LIVE_LIBRARY_H
 
@@ -63,7 +64,7 @@
 
 namespace livelib {
 
-constexpr int64_t kInterface = 3;                       // goes up with every new command. What is there never changes its meaning
+constexpr int64_t kInterface = 6;                       // goes up with every new command. What is there never changes its meaning
 
 // A std::shared_ptr<void> as the MPC returns it (libstdc++: object, control block, its use count an int at +8). Written out here, so
 // the C++ library this file is built with does not matter. The last reference is never ours; if it were, the object is kept.
@@ -568,6 +569,8 @@ inline uint64_t findOpenEffect();
 constexpr int kSetCount = 7;
 inline uint64_t scannedSet[kSetCount] = {}, g_set[kSetCount] = {};      // the functions that set something in a clip, 0 = not found
 inline void findSetters();
+inline bool scannedPlugins = false, g_plugins = false;  // the functions of a plugin are at the known places, see live-plugins.h
+inline bool findPlugins();
 
 inline void collectRoutes(std::vector<RouteTrack>& rows)
 {
@@ -578,7 +581,7 @@ inline void collectRoutes(std::vector<RouteTrack>& rows)
     scannedEngines = (int64_t)engines.size();
     scannedUsb = usbInputs(channels);
     static bool looked = false;                         // once is enough, the program does not change
-    if (!looked) { looked = true; scannedMonitor = findMonitorSetter(); scannedSend = findSendSetter(); scannedQuantise = findQuantiseSetter(); scannedOpen = findOpenEffect(); findSetters(); }
+    if (!looked) { looked = true; scannedMonitor = findMonitorSetter(); scannedSend = findSendSetter(); scannedQuantise = findQuantiseSetter(); scannedOpen = findOpenEffect(); findSetters(); scannedPlugins = findPlugins(); }
     if (g_hardware < 0)
     {
         char code[16] = {};
@@ -697,6 +700,7 @@ inline void takeScan(bool tracks)                       // without the tracks th
     g_usb = scannedUsb;
     g_monitor = scannedMonitor;
     g_send = scannedSend; g_quantise = scannedQuantise; g_open = scannedOpen; memcpy(g_set, scannedSet, sizeof g_set); memcpy(g_q, scannedQ, sizeof g_q);
+    g_plugins = scannedPlugins;
     g_engine = scannedEngine;
     g_engines = scannedEngines;
     g_scanMine = false;
@@ -1603,4 +1607,6 @@ inline void change(int64_t what, int64_t where, int64_t value, int64_t extra, in
 }
 
 }   // namespace livelib
+
+#include "live-plugins.h"
 #endif

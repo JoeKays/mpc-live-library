@@ -6,7 +6,7 @@
 -- A key is made from a track's name (M.key), so a changed list of tracks never hits the wrong one. A status is a number: 1 = done,
 -- 0 = not in this MPC OS, -1 = wrong thread, -2 = no such thing (another track, clip or value), -3 see there.
 return (function()
-  local M = { INTERFACE = 3, PATHS = { "/data/mpc-addins/live-library/live-library.so" } }
+  local M = { INTERFACE = 6, PATHS = { "/data/mpc-addins/live-library/live-library.so" } }
   local fn, file
   local function low(v) return v & 0xFFFFFFFF end
   local function ask(f, cmd, a, b, c, d)
@@ -141,6 +141,117 @@ return (function()
   end
   -- The MPC opens the window of the effect. -> status, and three numbers that say what was found
   function M.openInsert(row, slot, key) return table.unpack(raw(23, row, slot, halves(key)), 1, 4) end
+
+  -- ---------- plugins and their parameters: instruments and insert effects, those of Akai and AIR as well as VSTs
+  -- place 0 = the instrument of a plugin track, 1-4 = insert effect -> { name, count, id, ... } for the functions below; nil, status (-2 = there is none).
+  -- Parameters are numbers from 0, their values 0 to 1. Status -3 = there is another plugin now (ask M.plugin again), or no such parameter.
+  function M.plugin(row, key, place)
+    local a, b = halves(key)
+    local r = raw(33, row, place, a, b)
+    if r[1] & 0xFF ~= 1 or r[1] < 0 then return nil, r[1] end
+    local p = { row = row, key = key, place = place, name = text(r), count = r[1] >> 8 & 0xFFFF, id = r[1] >> 32, page = row | r[1] >> 32 << 32, a = a, b = b }
+    if #p.name > 28 then p.name = M.paramText(p, 0, "plugin") or p.name end
+    return p
+  end
+  function M.paramValues(p, from, to)                      -- -> { [n] = value } for n = from to `to`, or nil, status
+    local out = {}
+    for n = from, math.min(to, p.count - 1), 8 do
+      local r = raw(34, p.page, p.place | n << 8, p.a, p.b)
+      if r[1] ~= 1 then return nil, r[1] end
+      local v = { string.unpack("<ffffffff", string.pack("<i8i8i8i8", r[2], r[3], r[4], r[5])) }
+      for i = 0, math.min(7, to - n, p.count - 1 - n) do out[n + i] = v[i + 1] end
+    end
+    return out
+  end
+  local TEXT = { name = 0, value = 1, unit = 2, plugin = 3 }
+  function M.paramText(p, n, what)                         -- "name", "value" (as the MPC shows it) or "unit" -> text, or nil, status
+    local s = ""
+    for part = 0, 3 do
+      local r = raw(35, p.page, p.place | n << 8 | TEXT[what] << 20 | part << 24, p.a, p.b)
+      if r[1] ~= 1 then return nil, r[1] end
+      local piece = string.pack("<i8i8i8i8", r[2], r[3], r[4], r[5]):match("^%Z*")
+      s = s .. piece
+      if #piece < 32 then return s end
+    end
+    return (s:gsub("[\xC0-\xFF][\x80-\xBF]*$", ""))
+  end
+  function M.paramInfo(p, n)                               -- -> { steps, list (a switch or a list, no knob), default }, or nil, status
+    local r = raw(37, p.page, p.place | n << 8, p.a, p.b)
+    if r[1] ~= 1 then return nil, r[1] end
+    return { steps = r[2], list = r[3] == 1, default = (string.unpack("<f", string.pack("<I4", low(r[4])))) }
+  end
+  -- The MPC does it a moment later -> status. touched: M.touchParam said before that a finger is on this knob
+  function M.setParam(p, n, value, touched)
+    return raw(36, p.page, p.place | n << 8 | (touched and 1 << 20 or 0) | string.unpack("<I4", string.pack("<f", math.max(0, math.min(1, value)))) << 32, p.a, p.b)[1]
+  end
+
+  -- A finger on the knob (true) or off it again (false) -> status. The MPC writes automation, when the track is set to Write, only from knobs that
+  -- are touched: touch, M.setParam(p, n, value, true) as often as you like, let go. Never forget the end, also when a page is closed
+  function M.touchParam(p, n, on) return raw(42, p.page, p.place | n << 8 | (on and 1 << 20 or 0), p.a, p.b)[1] end
+
+  -- What a plugin only shows: meters, gain reduction, texts, curves. Akai's and AIR's have that, VSTs do not.
+  -- -> { { name, type = "number", "text", "picture" or "curve", low, high, points }, ... } from 0; empty when there is nothing; nil, status. Takes two
+  --    to four calls for each, so ask once. The numbers go from low to high, for a level that is -100 to 0 dB
+  local SHOWN = { [0] = "number", "text", "picture", "curve" }
+  function M.displays(p)
+    local out, count = {}, 1
+    local n = 0
+    while n < count do
+      local s, r = ""
+      for part = 0, 3 do
+        r = raw(38, p.page, p.place | n << 8 | part << 24, p.a, p.b)
+        if r[1] < 1 or r[1] & 0xFF ~= 1 then return nil, r[1] end
+        local piece = string.pack("<i8i8i8i8", r[2], r[3], r[4], r[5]):match("^%Z*")
+        s = s .. piece
+        if #piece < 32 then break end
+      end
+      count = r[1] >> 8 & 0xFFFF
+      if count == 0 then return out end
+      local d = raw(40, p.page, p.place | n << 8, p.a, p.b)
+      if d[1] ~= 1 then return nil, d[1] end
+      local low, high = string.unpack("<ff", string.pack("<i8", d[2]))
+      out[n] = { name = s, type = SHOWN[r[1] >> 24 & 0xFF] or "?", low = low, high = high, points = d[3] }
+      n = n + 1
+    end
+    return out
+  end
+  function M.displayValues(p, count)                       -- the numbers of the first `count` -> { [n] = number }, or nil, status
+    local out = {}
+    for n = 0, count - 1, 8 do
+      local r = raw(39, p.page, p.place | n << 8, p.a, p.b)
+      if r[1] ~= 1 then return nil, r[1] end
+      local v = { string.unpack("<ffffffff", string.pack("<i8i8i8i8", r[2], r[3], r[4], r[5])) }
+      for i = 0, math.min(7, count - 1 - n) do out[n + i] = v[i + 1] end
+    end
+    return out
+  end
+  function M.displayText(p, n)                             -- what a display of the type "text" says now -> text, or nil, status
+    local s = ""
+    for part = 0, 3 do
+      local r = raw(38, p.page, p.place | n << 8 | 1 << 20 | part << 24, p.a, p.b)
+      if r[1] < 1 or r[1] & 0xFF ~= 1 then return nil, r[1] end
+      local piece = string.pack("<i8i8i8i8", r[2], r[3], r[4], r[5]):match("^%Z*")
+      s = s .. piece
+      if #piece < 32 then return s end
+    end
+    return (s:gsub("[\xC0-\xFF][\x80-\xBF]*$", ""))
+  end
+  function M.displayCurve(p, n, points, want)              -- -> { [1] = ... } about `want` of its points, evenly; or nil, status
+    local out, step, have, v = {}, math.max(1, (points - 1) / math.max(1, want - 1)), -1, nil
+    local at = 0.0
+    while math.floor(at + 0.5) < points do
+      local i = math.floor(at + 0.5)
+      if i >> 3 ~= have then
+        have = i >> 3
+        local r = raw(41, p.page, p.place | n << 8 | have << 35, p.a, p.b)
+        if r[1] ~= 1 then return nil, r[1] end
+        v = { string.unpack("<ffffffff", string.pack("<i8i8i8i8", r[2], r[3], r[4], r[5])) }
+      end
+      out[#out + 1] = v[(i & 7) + 1]
+      at = at + step
+    end
+    return out
+  end
 
   -- ---------- settings
   -- -> { fixed, launch, to, arm, tap, arrange, bars, metronome, quantise }, or nil, reason (1-3, see live-library.h; 0 = no library), engines found.

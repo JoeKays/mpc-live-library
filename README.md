@@ -1,6 +1,6 @@
 # Live Library
 
-What the script API of the MPC does not offer, for controller scripts: outputs, inputs and Send To, insert effects, meters and notes, the
+What the script API of the MPC does not offer, for controller scripts: outputs, inputs and Send To, insert effects, plugins with their parameters and displays, meters and notes, the
 clip matrix with its rows and settings, the Q-Link mode and LEARN, and files, which the Lua of the MPC cannot read or write. No network, no window. It does nothing until a script asks.
 
 > **It uses undocumented parts of the MPC software.** Each function of the MPC is compared with the code we know before it is called. On an MPC
@@ -12,13 +12,14 @@ clip matrix with its rows and settings, the Q-Link mode and LEARN, and files, wh
 
 ## Works together with
 
-This is one of seven projects for the MPC. Take only what you need, they find each other. All are in the [Open MPC catalog](https://open-mpc.github.io/).
+This is one of eight projects for the MPC. Take only what you need, they find each other. All are in the [Open MPC catalog](https://open-mpc.github.io/).
 
 | Project | What it does | Needs |
 | --- | --- | --- |
 | [Live Track Recorder](https://github.com/JoeKays/mpc-live-track-recorder) | an insert that records tracks live, one file each | - |
 | [Live Output Recorder](https://github.com/JoeKays/mpc-live-output-recorder) | records the outputs live, and gives mixer and E16 their meters | - |
 | [Live Web Mixer](https://github.com/JoeKays/mpc-live-web-mixer) | mixer and clips of the MPC in a browser | Live Library, Live Web Server |
+| [Live Web Plugins](https://github.com/JoeKays/mpc-live-web-plugins) | the plugins of the MPC in a browser | Live Library, Live Web Server |
 | [OXI E16 for MPC](https://github.com/JoeKays/mpc-oxi-e16) | the OXI E16 as a controller for mixer and Q-Links | Live Library |
 | [Live Web E16](https://github.com/JoeKays/mpc-live-web-e16) | the layout editor for the OXI E16, in a browser | Live Web Server |
 | **Live Library** (this one) | what the script API of the MPC does not offer, for scripts | - |
@@ -39,6 +40,10 @@ if ok then
     local key, route = livelib.track(0)        -- "hash:hash" of the name, output | input + 1 << 16 | monitor + 1 << 24
     local status, m = livelib.meters({ 0 })    -- m[1] = { left, right, velocity }, 1.0 = 0 dB
     livelib.setRoute("output", 0, key, 9)      -- to output 1/2
+    local p = livelib.plugin(0, key, 0)        -- the instrument of the track, 1-4 = insert effect; p.name, p.count
+    if p then livelib.setParam(p, 0, 0.5) end  -- its first parameter, values are 0 to 1
+    -- livelib.touchParam(p, 0, true) before and false after: as a finger on the knob, so the MPC can record automation
+    -- livelib.displays(p), displayValues, displayText, displayCurve: meters, reductions and curves of Akai's and AIR's plugins
   end
   livelib.setMode("track")                     -- the Q-Links
 end

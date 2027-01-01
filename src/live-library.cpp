@@ -78,12 +78,13 @@ extern "C" __attribute__((visibility("default"))) int live_library_call(void* L)
     unsigned char* func = lxFrame(L, kN);
     if (func == nullptr) return 0;
     int64_t cmd = 0, page = 0, vals[kN] = {};
-    if (!lxReadInt(func, 0, &cmd) || cmd < 0 || (cmd > 0 && cmd < 11) || cmd > 32 || !lxReadInt(func, 1, &page)) return 0;
+    if (!lxReadInt(func, 0, &cmd) || cmd < 0 || (cmd > 0 && cmd < 11) || cmd > 42 || !lxReadInt(func, 1, &page)) return 0;
     if (cmd > 23)
     {
         int64_t a = 0, b = 0, c = 0;
         if (!lxReadInt(func, 2, &a) || !lxReadInt(func, 3, &b) || !lxReadInt(func, 4, &c)) return 0;
-        if (cmd == 24) livelib::clip(page, a, vals);
+        if (cmd > 32) livelib::plugin((int)cmd, page, a, b, c, vals);
+        else if (cmd == 24) livelib::clip(page, a, vals);
         else if (cmd == 30) livelib::readLearn(page, vals);
         else if (cmd == 31) livelib::readAssignment(page, a, vals);
         else if (cmd == 32) livelib::changeLearn(page, a, b, c, vals);
