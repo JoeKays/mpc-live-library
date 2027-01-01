@@ -6,7 +6,7 @@
 -- A key is made from a track's name (M.key), so a changed list of tracks never hits the wrong one. A status is a number: 1 = done,
 -- 0 = not in this MPC OS, -1 = wrong thread, -2 = no such thing (another track, clip or value), -3 see there.
 return (function()
-  local M = { INTERFACE = 7, PATHS = { "/data/mpc-addins/live-library/live-library.so" } }
+  local M = { INTERFACE = 8, PATHS = { "/data/mpc-addins/live-library/live-library.so" } }
   local fn, file
   local function low(v) return v & 0xFFFFFFFF end
   local function ask(f, cmd, a, b, c, d)
@@ -201,6 +201,26 @@ return (function()
   -- A finger on the knob (true) or off it again (false) -> status. The MPC writes automation, when the track is set to Write, only from knobs that
   -- are touched: touch, M.setParam(p, n, value, true) as often as you like, let go. Never forget the end, also when a page is closed
   function M.touchParam(p, n, on) return raw(42, p.page, p.place | n << 8 | (on and 1 << 20 or 0), p.a, p.b)[1] end
+
+  -- The presets of a plugin, as in its list on the MPC. They are numbers from 0
+  function M.presets(p)                                    -- -> how many, the one that is chosen; or nil, status
+    local r = raw(44, p.page, p.place, p.a, p.b)
+    if r[1] ~= 1 then return nil, r[1] end
+    return r[2], r[3]
+  end
+  function M.presetName(p, n)                              -- -> text, or nil, status
+    local s = ""
+    for part = 0, 3 do
+      local r = raw(44, p.page, p.place | 1 << 20 | part << 24 | n << 32, p.a, p.b)
+      if r[1] ~= 1 then return nil, r[1] end
+      local piece = string.pack("<i8i8i8i8", r[2], r[3], r[4], r[5]):match("^%Z*")
+      s = s .. piece
+      if #piece < 32 then return s end
+    end
+    return (s:gsub("[\xC0-\xFF][\x80-\xBF]*$", ""))
+  end
+  -- Loads it -> status. An instrument takes it a quarter of a second later. What was changed in the plugin is gone, there is no undo for it
+  function M.setPreset(p, n) return raw(45, p.page, p.place | n << 32, p.a, p.b)[1] end
 
   -- What a plugin only shows: meters, gain reduction, texts, curves. Akai's and AIR's have that, VSTs do not.
   -- -> { { name, type = "number", "text", "picture" or "curve", low, high, points }, ... } from 0; empty when there is nothing; nil, status. Takes two

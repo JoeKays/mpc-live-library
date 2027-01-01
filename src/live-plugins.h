@@ -26,6 +26,10 @@
 //   from a knob that is touched. Every touch needs its end
 // Lua: live_library_call(43, page, x, h1, h2) -> (1, t0, t1, t2, t3): the text n would have with the value in bits 32-63, a float. Nothing is set. Parts as
 //   in cmd 35. Akai's and AIR's own plugins know it, others give 0
+// Lua: live_library_call(44, page, x, h1, h2) -> bits 20-23 of x = 0: (1, presets, the one that is chosen, 0, 0); 1: (1, t0, t1, t2, t3) the name of the
+//   preset in bits 32-63, parts as in cmd 35
+// Lua: live_library_call(45, page, x, h1, h2) -> status: loads the preset in bits 32-63, as the list on the screen of the MPC does. An instrument takes
+//   it a quarter of a second later
 // status 0 not in this firmware, -1 not the main thread, -2 another track or no plugin there, -3 another plugin now, or no such parameter
 #ifndef LIVE_PLUGINS_H
 #define LIVE_PLUGINS_H
@@ -62,6 +66,16 @@ constexpr PluginWord kTextWords[] = {
     { 0x10, 0, 0xd503233f }, { 0x10, 14, 0x1e204008 }, { 0x10, 20, 0xaa0803f5 },
 };
 
+// The presets are the programs of juce::AudioProcessor. That class has no code for them, so one of Akai's is looked at. They are loaded through the
+// PluginWrapper, a base of PluginProgram and InsertEffect: it tells the screen and the project
+constexpr uint64_t kPresetCount = 0x168, kPresetNow = 0x170, kPresetName = 0x180, kPresetSet = 0x58;
+constexpr PluginWord kPresetWords[] = {
+    { 0x168, 1, 0xa9580002 }, { 0x168, 9, 0xd65f03c0 }, { 0x170, 1, 0xb9416800 }, { 0x170, 2, 0xd65f03c0 }, { 0x178, 9, 0xb9416a61 }, { 0x178, 13, 0x6b14003f },
+    { 0x180, 6, 0xb9416803 }, { 0x180, 12, 0x6b01007f },
+};
+constexpr PluginWord kPresetInstrument[] = { { 0x58, 8, 0x910bc014 }, { 0x58, 11, 0x2a0103f6 }, { 0x58, 57, 0x12001c14 } };
+constexpr PluginWord kPresetInsert[] = { { 0x58, 9, 0xf9406800 }, { 0x58, 15, 0xf940b821 }, { 0x58, 38, 0xf940bc42 } };
+
 // PluginProgram and InsertEffect listen to their plugin as a juce::AudioProcessorListener: a value, touched, let go. What their functions do first:
 // they store the number and the value of the parameter, and ask whether this is the main thread
 constexpr uint64_t kSayValue = 0x10, kSayTouch = 0x20, kSayLetGo = 0x28;
@@ -70,6 +84,7 @@ constexpr PluginWord kTouchInsert[] = { { 0x10, 17, 0xb90013f4 }, { 0x10, 18, 0x
 
 inline uint64_t g_instrumentVt = 0, g_insertVt = 0;     // classes whose way to the plugin was checked
 inline uint64_t g_touchVt[2] = {};                      // and those of the listener in them
+inline uint64_t g_wrapVt[2] = {};                       // and of the PluginWrapper
 
 template <size_t N>
 inline bool findWords(const char* mangled, const PluginWord (&words)[N])
@@ -92,12 +107,13 @@ inline bool findWords(const char* mangled, const PluginWord (&words)[N])
 #endif
     return false;
 }
-inline bool g_displays = false, g_texts = false;
+inline bool g_displays = false, g_texts = false, g_presets = false;
 inline bool findPlugins()                               // after readRegions()
 {
     if (!findWords("N4juce14AudioProcessorE", kPluginWords)) return false;
     g_displays = findWords("38AudioPluginInstanceExtendedInformation", kDisplayWords);
     g_texts = findWords("14H3MPCSynthBase", kTextWords);
+    g_presets = findWords("30AudioPluginInstanceWithPresets", kPresetWords);
     return true;
 }
 
@@ -302,6 +318,33 @@ inline uint64_t listenerOf(const Plugin& p)
     return p.owner + (uint64_t)at;
 }
 
+// The PluginWrapper in the program or the insert effect, 0 = not known here
+inline uint64_t wrapperOf(const Plugin& p)
+{
+    const uint64_t vt = peek(p.owner);
+    int64_t top = 1;
+    if (!vt || !vstPeek(&top, (const void*)(uintptr_t)(vt - 16), 8) || top) return 0;
+    const int64_t at = baseAt(peek(vt - 8), "13PluginWrapper");
+    const uint64_t own = at < 0 ? 0 : peek(p.owner + (uint64_t)at);
+    uint64_t& good = g_wrapVt[p.place ? 1 : 0];
+    if (!own) return 0;
+    if (own != good)
+    {
+#if defined(__aarch64__)
+        int64_t back = 1;
+        if (!vstPeek(&back, (const void*)(uintptr_t)(own - 16), 8) || back != -at) return 0;            // the object agrees
+        const uint64_t fn = peek(own + kPresetSet);
+        const auto known = [&](const PluginWord& w) { uint32_t v = 0; return fn && !(fn & 3) && vstPeek(&v, (const void*)(uintptr_t)(fn + (uint64_t)w.word * 4), 4) && v == w.is; };
+        if (p.place) { for (const PluginWord& w : kPresetInsert) if (!known(w)) return 0; }
+        else for (const PluginWord& w : kPresetInstrument) if (!known(w)) return 0;
+        good = own;
+#else
+        return 0;
+#endif
+    }
+    return p.owner + (uint64_t)at;
+}
+
 struct Range { float from, to; };
 struct Curve { const float* point; size_t count; };     // both come back in registers, as a juce::Range<float> and a span do
 
@@ -319,6 +362,30 @@ inline void copyText(const HostString& s, int from, int64_t* vals)
     memcpy(vals + 1, out, 32);
 }
 
+inline void presets(int cmd, const Plugin& p, int64_t x, int64_t* vals)
+{
+    if (!g_presets) { vals[0] = 0; return; }
+    void* self = p.self();
+    const int count = std::max(0, ((int (*)(void*))(uintptr_t)p.fn(kPresetCount))(self)), what = (int)(x >> 20 & 15), part = (int)(x >> 24 & 15);
+    const int64_t n = (int64_t)((uint64_t)x >> 32);
+    if (cmd == 44 && what == 0)
+    {
+        vals[1] = count;
+        vals[2] = count ? ((int (*)(void*))(uintptr_t)p.fn(kPresetNow))(self) : -1;
+        return;
+    }
+    if (n >= count || what > 1) { vals[0] = -3; return; }
+    if (cmd == 44)
+    {
+        const HostString s = ((HostString (*)(void*, int))(uintptr_t)p.fn(kPresetName))(self, (int)n);
+        copyText(s, part * 32, vals);
+        return;
+    }
+    const uint64_t wrapper = wrapperOf(p);
+    vals[0] = wrapper ? 1 : 0;
+    if (wrapper) ((void (*)(void*, int))(uintptr_t)peek(peek(wrapper) + kPresetSet))((void*)(uintptr_t)wrapper, (int)n);
+}
+
 inline void plugin(int cmd, int64_t page, int64_t x, int64_t h1, int64_t h2, int64_t* vals)
 {
     for (int i = 0; i < 5; ++i) vals[i] = 0;
@@ -326,6 +393,7 @@ inline void plugin(int cmd, int64_t page, int64_t x, int64_t h1, int64_t h2, int
     vals[0] = page < 0 ? -2 : pluginAt(p, page, x, h1, h2);
     if (vals[0] != 1) return;
     if (cmd > 37 && cmd < 42) return displays(cmd, p, x, vals);
+    if (cmd > 43) return presets(cmd, p, x, vals);
     void* self = p.self();
     const int n = (int)(x >> 8 & 0xfff), what = (int)(x >> 20 & 15), part = (int)(x >> 24 & 15);
     auto text = [&](uint64_t slot) { return ((HostString (*)(void*, int))(uintptr_t)p.fn(slot))(self, n); };
