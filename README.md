@@ -39,6 +39,8 @@ if ok then
   if rows then
     local key, route = livelib.track(0)        -- "hash:hash" of the name, output | input + 1 << 16 | monitor + 1 << 24
     local status, m = livelib.meters({ 0 })    -- m[1] = { left, right, velocity }, 1.0 = 0 dB
+    local status, i = livelib.inputMeters({ 0 })   -- i[1] = { left, right, the highest since the last reset: left, right } of an audio track
+    livelib.resetInput(0, key)                 -- forgets the highest level, as a tap on it on the MPC
     livelib.setRoute("output", 0, key, 9)      -- to output 1/2
     local p = livelib.plugin(0, key, 0)        -- the instrument of the track, 1-4 = insert effect; p.name, p.count
     if p then livelib.setParam(p, 0, 0.5) end  -- its first parameter, values are 0 to 1

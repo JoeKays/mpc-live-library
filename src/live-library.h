@@ -60,6 +60,11 @@
 // Lua: live_library_call(46, 0, 0, 0, 0) -> (status, page, slot, nameHash1, nameHash2): the insert effect whose window the MPC opened last, read-only.
 //   It stays when the window is closed: whether one is open says mpc.engineMode.CurrentPopup, "Insert Effect Parameter Edit". status 1 there,
 //   0 not in this firmware, -1 not the main thread, -2 none yet, or on a track that is not in the last scan
+// Lua: live_library_call(47, page, page2, page3, page4) -> (status, m1, m2, m3, m4): as 29, for the input of audio tracks: what comes in,
+//   before the monitor and the inserts, 0 for every other track. m = left | right << 20, 1.0 = 100000 | the highest since the last reset,
+//   left << 40 | right << 51, 1.0 = 1000, rounded down, at most 2047, 0 if it cannot be reset | 1 << 62
+// Lua: live_library_call(48, page, nameHash1, nameHash2, 0) -> (status, 0, 0, 0, 0): the input of this audio track forgets its highest level.
+//   status 1 = done, 0 not in this firmware, -1 not the main thread, -2 another track, or none with an input
 #ifndef LIVE_LIBRARY_H
 #define LIVE_LIBRARY_H
 
@@ -67,7 +72,7 @@
 
 namespace livelib {
 
-constexpr int64_t kInterface = 9;                       // goes up with every new command. What is there never changes its meaning
+constexpr int64_t kInterface = 10;                      // goes up with every new command. What is there never changes its meaning
 
 // A std::shared_ptr<void> as the MPC returns it (libstdc++: object, control block, its use count an int at +8). Written out here, so
 // the C++ library this file is built with does not matter. The last reference is never ours; if it were, the object is kept.
@@ -842,10 +847,14 @@ inline void writeSend(int page, int64_t code, int64_t h1, int64_t h2, int64_t* v
 // The meters of the mixer of the MPC, after the fader, and those for the notes of a track. They only measure while something shows them.
 // We switch on what we read and never off, the MPC does that when it leaves its mixer.
 constexpr uint64_t kProgramMeter = 0x570;               // Mixable at +0x78, its fourth meter at +0x4f8
+constexpr uint64_t kProgramInputMeter = 0x468;          // its first one: an audio track feeds it with its input, before the monitor
 constexpr uint64_t kTrackNotes[2] = { 0x250, 0x1f8 };   // before our base of the Track: +0x5c8 and +0x620
 constexpr uint64_t kMeterLevel = 0x34, kMeterOn = 0x4c, kMeterEnable = 0x10;    // float left, float right; byte; place in the vtable
 constexpr uint32_t kMeterEnableCode[5] = { 0xd503245f, 0x12001c21, 0x91013002, 0x089ffc41, 0x36000041 };
+constexpr uint64_t kMeterHigh = 0x3c, kMeterReset = 0x1f0;      // float left, float right; the function that sets them to 0, from enable on
+constexpr uint32_t kMeterResetCode[6] = { 0xd503245f, 0x9100f001, 0xb900003f, 0x91010000, 0xb900001f, 0xd65f03c0 };
 
+inline uint64_t g_meterReset = 0;
 inline uint64_t g_meterVt = 0, g_meterEnable = 0;       // the class once it was seen, and its function if the code is the known one
 
 inline bool readMeter(uint64_t m, bool enable, float& l, float& r)
@@ -860,6 +869,8 @@ inline bool readMeter(uint64_t m, bool enable, float& l, float& r)
         uint32_t c[5];
         const uint64_t fn = peek(vt + kMeterEnable);
         g_meterEnable = fn && !(fn & 3) && vstPeek(c, (const void*)(uintptr_t)fn, sizeof c) && !memcmp(c, kMeterEnableCode, sizeof c) ? fn : 0;
+        uint32_t d[6];
+        g_meterReset = g_meterEnable && vstPeek(d, (const void*)(uintptr_t)(fn + kMeterReset), sizeof d) && !memcmp(d, kMeterResetCode, sizeof d) ? fn + kMeterReset : 0;
 #endif
     }
     struct { float l, r; } v = {};
@@ -869,6 +880,11 @@ inline bool readMeter(uint64_t m, bool enable, float& l, float& r)
     l = v.l > 0.0f && v.l < 1e6f ? v.l : 0.0f;          // not for NaN either
     r = v.r > 0.0f && v.r < 1e6f ? v.r : 0.0f;
     return true;
+}
+
+inline int64_t packLevels(float l, float r)
+{
+    return (int64_t)(std::min(l, 10.0f) * 100000.0f + 0.5f) | (int64_t)(std::min(r, 10.0f) * 100000.0f + 0.5f) << 20 | (int64_t)1 << 48;
 }
 
 inline void meters(const int64_t* pages, int64_t* vals)
@@ -883,12 +899,46 @@ inline void meters(const int64_t* pages, int64_t* vals)
         const bool enable = !(pages[i] >> 16 & 1);
         float l = 0, r = 0, notes = 0;
         if (prog && readMeter(prog + kProgramMeter, enable, l, r))
-            vals[i + 1] = (int64_t)(std::min(l, 10.0f) * 100000.0f + 0.5f) | (int64_t)(std::min(r, 10.0f) * 100000.0f + 0.5f) << 20 | (int64_t)1 << 48;
+            vals[i + 1] = packLevels(l, r);
         for (const uint64_t at : kTrackNotes)
             if (readMeter(track - at, enable, l, r)) { notes = std::max(notes, std::max(l, r)); vals[i + 1] |= (int64_t)1 << 49; }
         if (notes > 1.001f) notes /= 127.0f;            // in case a firmware counts like MIDI
         vals[i + 1] |= (int64_t)(std::min(notes, 1.0f) * 127.0f + 0.5f) << 40;
     }
+}
+
+inline void inputMeters(const int64_t* pages, int64_t* vals)
+{
+    vals[0] = (pid_t)syscall(SYS_gettid) == getpid() ? 1 : -1;
+    if (vals[0] < 0) return;
+    for (int i = 0; i < 4; ++i)
+    {
+        const int64_t page = pages[i] & 0xffff;
+        if (pages[i] < 0 || page >= (int64_t)g_routes.size() || peek(g_routes[page].track) != g_routes[page].vt) continue;
+        const uint64_t prog = programOf(g_routes[page].track);
+        float l = 0, r = 0;
+        if (prog && isAudioProgram(prog) && readMeter(prog + kProgramInputMeter, !(pages[i] >> 16 & 1), l, r))
+        {
+            struct { float l, r; } high = {};
+            if (!g_meterReset || !vstPeek(&high, (const void*)(uintptr_t)(prog + kProgramInputMeter + kMeterHigh), sizeof high)) high = {};
+            const auto small = [](float x) { return x > 0.0f ? (int64_t)std::min(x * 1000.0f + 0.01f, 2047.0f) : (int64_t)0; };     // 0 for NaN
+            vals[i + 1] = (packLevels(l, r) & 0xffffffffff) | small(high.l) << 40 | small(high.r) << 51 | (int64_t)1 << 62;
+        }
+    }
+}
+
+// As a tap on the peak in the mixer of the MPC: its own function, two floats to 0
+inline void resetInput(int64_t page, int64_t h1, int64_t h2, int64_t* vals)
+{
+    vals[0] = (pid_t)syscall(SYS_gettid) == getpid() ? -2 : -1;
+    if (vals[0] == -1 || page < 0 || page >= (int64_t)g_routes.size()) return;
+    int64_t now[5] = {};
+    if (!nameHashes(g_routes[page].track, g_routes[page].vt, now) || now[2] != h1 || now[3] != h2) return;
+    const uint64_t prog = programOf(g_routes[page].track);
+    float l = 0, r = 0;
+    if (!prog || !isAudioProgram(prog) || !readMeter(prog + kProgramInputMeter, false, l, r)) return;
+    vals[0] = g_meterReset ? 1 : 0;
+    if (g_meterReset) ((void (*)(void*))(uintptr_t)g_meterReset)((void*)(uintptr_t)(prog + kProgramInputMeter));
 }
 
 // ---- insert effects ----------------------------------------------------------------------------------

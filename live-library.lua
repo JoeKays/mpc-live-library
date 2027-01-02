@@ -6,7 +6,7 @@
 -- A key is made from a track's name (M.key), so a changed list of tracks never hits the wrong one. A status is a number: 1 = done,
 -- 0 = not in this MPC OS, -1 = wrong thread, -2 = no such thing (another track, clip or value), -3 see there.
 return (function()
-  local M = { INTERFACE = 9, PATHS = { "/data/mpc-addins/live-library/live-library.so" } }
+  local M = { INTERFACE = 10, PATHS = { "/data/mpc-addins/live-library/live-library.so" } }
   local fn, file
   local function low(v) return v & 0xFFFFFFFF end
   local function ask(f, cmd, a, b, c, d)
@@ -131,6 +131,20 @@ return (function()
     end
     return r[1], out
   end
+  -- The same for the input of audio tracks: what comes in, before the monitor and the inserts, so with the monitor off too
+  -- -> status, { [i] = { left, right, highLeft, highRight } }; nothing for all other tracks. The levels fall by 60 dB a second, a short
+  -- peak is gone before a script looks. The high ones stay until M.resetInput (or the MPC) forgets them: 1/1000 steps, up to 2.047
+  function M.inputMeters(rows, quiet)
+    local p, out = {}, {}
+    for i = 1, 4 do p[i] = (rows[i] or -1) < 0 and -1 or rows[i] | (quiet and 1 << 16 or 0) end
+    local r = raw(47, table.unpack(p))
+    for i = 1, r[1] == 1 and 4 or 0 do
+      local v = r[i + 1]
+      if v >> 62 & 1 == 1 then out[i] = { (v & 0xFFFFF) / 1e5, (v >> 20 & 0xFFFFF) / 1e5, (v >> 40 & 0x7FF) / 1000, (v >> 51 & 0x7FF) / 1000 } end
+    end
+    return r[1], out
+  end
+  function M.resetInput(row, key) return raw(48, row, halves(key))[1] end                 -- -> status
 
   -- ---------- insert effects, slot 0 = the first
   -- -> how many slots there are (0 = not known, or another track), name ("" = no name known, nil = empty), is it on

@@ -97,7 +97,7 @@ static void qFlag(void* p, int x) { ((char*)p)[0x1b] = (char)x; }
 static void qInt(void* p, int x) { memcpy((char*)p + 0x1c, &x, 4); }
 static void setClip(void* f, int value, uint64_t sequence, const void* key, int row) { g_clip = { f, value, sequence, key, row, g_clip.n + 1 }; }
 static void setEnd(void* f, int value) { g_clip.factory = f; g_clip.value = value; ++g_clip.n; }
-struct MixableMeter { virtual ~MixableMeter() {} virtual void enable(bool x) { on = x; if (!x) l = r = 1e-5f; } char pad[0x2c] = {}; float l = 1e-5f, r = 1e-5f; char pad2[0x10] = {}; bool on = false; char tail[8] = {}; };
+struct MixableMeter { virtual ~MixableMeter() {} virtual void enable(bool x) { on = x; if (!x) l = r = 1e-5f; } char pad[0x2c] = {}; float l = 1e-5f, r = 1e-5f, highL = 0, highR = 0; char pad2[0x8] = {}; bool on = false; char tail[8] = {}; };
 struct TrackX { uint64_t pad[20] = {}; Program* owner = nullptr; };
 // ... and name, X and the program of a mixer channel live in a secondary base of 5Track
 struct TrackView;
@@ -182,7 +182,7 @@ int main()
     }
     int64_t v[5] = {};
     call(0, v, 0); if (v[0] != 1 || v[1] != livelib::kInterface) { printf("version\n"); return 1; }
-    if (lua(10, 0, 0, 0, 0) || lua(47, 0, 0, 0, 0) || lua(-1, 0, 0, 0, 0) || lua(17, 0, 0, 0, 0, 4) || lua(17, 0, 0, 0, 0, 0x13, 1)) { printf("not refused\n"); return 1; }
+    if (lua(10, 0, 0, 0, 0) || lua(49, 0, 0, 0, 0) || lua(-1, 0, 0, 0, 0) || lua(17, 0, 0, 0, 0, 4) || lua(17, 0, 0, 0, 0, 0x13, 1)) { printf("not refused\n"); return 1; }
     Block* seq = new Block; Block* rec = new Block; Block* recorder = new Block; Block* head = new Block; Block* metro = new Block; Block* clip = new Block; Block* matrix = new Block;
     static MpcEngine* volatile engine; engine = new MpcEngine; static MpcEngine* volatile empty; empty = new MpcEngine;
     engine->at.put(0x5f8 - 8, seq); engine->at.put(0x4b8 - 8, clip); engine->at.put(0xa80 - 8, matrix); seq->put(0x698, recorder); recorder->put(0x778, head); head->put(0x130, rec); seq->put(0x690, metro);
@@ -506,6 +506,26 @@ int main()
         if ((v[3] & 0xfffff) || (v[3] >> 20 & 0xfffff) != 1000000 || v[3] >> 40 != 1 << 8) { printf("meters of a submix: %llx\n", (long long)v[3]); return 1; }
         notes[0]->l = 64.0f; call(dp, v, 29, -1, -1, -1); if ((v[1] >> 40 & 0xff) != 64) { printf("velocity like MIDI\n"); return 1; }
         std::thread([&] { call(dp, v, 29, -1, -1, -1); }).join(); if (v[0] != -1 || v[1]) { printf("meters on another thread\n"); return 1; }
+        // cmd 47: the input of an audio track, and only that
+        auto* was = plain->x->owner; auto* rec = new AudioProgram; plain->x->owner = rec; int ap = -1;
+        for (int p = 0; p < n; ++p) if (livelib::g_routes[p].track == livelib::g_routes[dp].track) continue; else if (livelib::programOf(livelib::g_routes[p].track) == (uint64_t)(uintptr_t)static_cast<Program*>(rec)) ap = p;
+        if (ap < 0) { printf("no audio track\n"); return 1; }
+        call(ap, v, 47, -1, -1, -1); if (v[0] != 1 || v[1]) { printf("an input meter where there is none\n"); return 1; }
+        auto* in = new ((char*)rec + 0x468) MixableMeter; auto* drumIn = new ((char*)drum->x->owner + 0x468) MixableMeter;
+        call(ap | 1 << 16, v, 47, dp, -1, -1); if (v[1] >> 40 != 1 << 22 || v[2] || in->on || drumIn->on) { printf("input meter: only read\n"); return 1; }
+        in->l = 0.25f; in->r = 1.0f; call(-1, v, 47, 999, ap, dp);
+        if (v[0] != 1 || v[1] || v[2] || v[3] != (25000 | (int64_t)100000 << 20 | (int64_t)1 << 62) || v[4] || !in->on || drumIn->on) { printf("input meter: %llx\n", (long long)v[3]); return 1; }
+        int64_t own[5] = {}; livelib::nameHashes(livelib::g_routes[ap].track, livelib::g_routes[ap].vt, own); const int64_t a = own[2], b = own[3];
+        in->highL = 1.0f; in->highR = NAN; call(ap, v, 47, -1, -1, -1); if (v[1] >> 40 != 1 << 22) { printf("a high level that cannot be reset\n"); return 1; }
+        call(ap, v, 48, a, b, 0); if (v[0] || in->highL != 1.0f) { printf("reset without the function\n"); return 1; }
+        livelib::g_meterReset = (uint64_t)(uintptr_t)+[](void* m) { auto* x = (MixableMeter*)m; x->highL = x->highR = 0; };
+        call(ap, v, 47, -1, -1, -1); if (v[1] >> 40 != (1 << 22 | 1000)) { printf("the highest level: %llx\n", (long long)v[1]); return 1; }
+        in->highL = 0.5f; in->highR = 50.0f; call(ap, v, 47, -1, -1, -1); if (v[1] >> 40 != (1 << 22 | 2047 << 11 | 500)) { printf("the highest levels: %llx\n", (long long)v[1]); return 1; }
+        call(ap, v, 48, a + 1, b, 0); if (v[0] != -2) { printf("reset of another track\n"); return 1; } call(999, v, 48, a, b, 0); if (v[0] != -2 || in->highL != 0.5f) { printf("reset of no track\n"); return 1; }
+        std::thread([&] { call(ap, v, 48, a, b, 0); }).join(); if (v[0] != -1 || in->highL != 0.5f) { printf("reset on another thread\n"); return 1; }
+        call(ap, v, 48, a, b, 0); if (v[0] != 1 || in->highL || in->highR) { printf("reset\n"); return 1; }
+        std::thread([&] { call(ap, v, 47, -1, -1, -1); }).join(); if (v[0] != -1 || v[1]) { printf("input meter on another thread\n"); return 1; }
+        plain->x->owner = was;
         call(0, v, 17);
     }
     // cmd 30-32: Q-Link mode and LEARN
