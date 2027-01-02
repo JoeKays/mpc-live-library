@@ -57,6 +57,9 @@
 // Lua: live_library_call(32, what, value, n, parameter) -> status: 0 mode, 1 LEARN, 2 Add, 3 Range, 4 behaviour, 5 remove assignment n of
 //   Q-Link `value`, only if it has this parameter
 // cmd 33-45: the plugins of a track, their parameters and what they show, see live-plugins.h
+// Lua: live_library_call(46, 0, 0, 0, 0) -> (status, page, slot, nameHash1, nameHash2): the insert effect whose window the MPC opened last, read-only.
+//   It stays when the window is closed: whether one is open says mpc.engineMode.CurrentPopup, "Insert Effect Parameter Edit". status 1 there,
+//   0 not in this firmware, -1 not the main thread, -2 none yet, or on a track that is not in the last scan
 #ifndef LIVE_LIBRARY_H
 #define LIVE_LIBRARY_H
 
@@ -64,7 +67,7 @@
 
 namespace livelib {
 
-constexpr int64_t kInterface = 8;                       // goes up with every new command. What is there never changes its meaning
+constexpr int64_t kInterface = 9;                       // goes up with every new command. What is there never changes its meaning
 
 // A std::shared_ptr<void> as the MPC returns it (libstdc++: object, control block, its use count an int at +8). Written out here, so
 // the C++ library this file is built with does not matter. The last reference is never ours; if it were, the object is kept.
@@ -1011,6 +1014,53 @@ inline void openEffect(int page, int64_t slot, int64_t h1, int64_t h2, int64_t* 
     const uint64_t prog = programOf(g_routes[page].track);
     vals[0] = 1;
     ((void (*)(void*, void*, int, void*))(uintptr_t)g_open)((void*)(uintptr_t)effects, (void*)(uintptr_t)(prog + kMixable), (int)slot, (void*)(uintptr_t)mode);
+}
+
+// The effect of that window: Effects has an EditEffectSession, and that the program (its base kMixable) and the slot. The function that opens the window
+// asks the session for its effect, so that one is found there and shows whether the places are right.
+constexpr uint64_t kSession = 0x30, kSessionProgram = 0x68, kSessionSlot = 0x70;
+constexpr int kSessionCall = 38;                        // the word of kOpenEffect that calls it
+constexpr uint32_t kSessionWords[5] = { 0xd503245f, 0xf9403402, 0xb4000082, 0xb9407001, 0xf944dc40 };
+static_assert(kProgramInserts - kMixable == 0x9b8, "the last of these words");
+inline bool sessionKnown()
+{
+#if defined(__aarch64__)
+    static uint64_t good = 0;
+    if (good == g_open) return good != 0;
+    uint32_t call = 0, v[5] = {};
+    const uint64_t at = g_open + 4 * kSessionCall;
+    if (!vstPeek(&call, (const void*)(uintptr_t)at, 4) || call >> 26 != 0x25) return false;
+    const int64_t far = (int64_t)((call & 0x3ffffff) ^ 0x2000000) - 0x2000000;
+    if (!vstPeek(v, (const void*)(uintptr_t)(at + (uint64_t)(far * 4)), sizeof v) || memcmp(v, kSessionWords, sizeof v)) return false;
+    good = g_open;
+#endif
+    return true;
+}
+inline void shownEffect(int64_t* vals)
+{
+    for (int i = 0; i < 5; ++i) vals[i] = 0;
+    if ((pid_t)syscall(SYS_gettid) != getpid()) { vals[0] = -1; return; }
+    if (!g_open || !sessionKnown()) return;
+    static uint64_t effects = 0, engine = 0;            // a script asks this often, the search takes a while
+    if (engine != g_engine || !effects || !isClass(effects, "7Effects")) { effects = inEngine("7Effects"); engine = g_engine; }
+    if (!effects) return;
+    vals[0] = -2;
+    const uint64_t session = peek(effects + kSession);
+    if (!session || !isClass(session, "17EditEffectSession")) return;
+    const uint64_t mixable = peek(session + kSessionProgram);
+    int slot = -1;
+    if (mixable < 0x10000 || !vstPeek(&slot, (const void*)(uintptr_t)(session + kSessionSlot), 4) || slot < 0 || slot > 15) return;
+    static size_t last = 0;                             // most of the time it is the same track
+    const size_t n = g_routes.size();
+    for (size_t i = 0; i <= n; ++i)
+    {
+        const size_t page = i ? i - 1 : last;
+        int64_t now[5] = {};
+        if (page >= n || programOf(g_routes[page].track) != mixable - kMixable || !nameHashes(g_routes[page].track, g_routes[page].vt, now)) continue;
+        last = page;
+        vals[0] = 1; vals[1] = (int64_t)page; vals[2] = slot; vals[3] = now[2]; vals[4] = now[3];
+        return;
+    }
 }
 
 // ---- one clip, one row, the arrangement ------------------------------------------------------------------

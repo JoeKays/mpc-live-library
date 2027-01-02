@@ -25,7 +25,9 @@ struct Inserts { virtual ~Inserts() {} char pad[0xb8] = {}; std::vector<InsertEf
 namespace juce { struct VSTPluginInstance { virtual ~VSTPluginInstance() {} char pad[0x160] = {}; const char* name = nullptr; }; }   // +0x168
 struct AkaiInsertEffect { virtual ~AkaiInsertEffect() {} char pad[0x1a0] = {}; const char** info = nullptr; };                       // +0x1a8
 struct DrumClipperInsertEffect { virtual ~DrumClipperInsertEffect() {} };
-struct Effects { virtual ~Effects() {} void* mixable = nullptr; int slot = -1; void* mode = nullptr; int n = 0; };
+struct EditEffectSession { virtual ~EditEffectSession() {} char pad[0x60] = {}; void* mixable = nullptr; int slot = 0; };                // +0x68, +0x70
+struct Effects { virtual ~Effects() {} void* mixable = nullptr; int slot = -1; void* mode = nullptr; int n = 0; void* pad = nullptr; void* session = nullptr; };   // +0x30
+static_assert(sizeof(Effects) == 0x38 && sizeof(EditEffectSession) == 0x78, "session at +0x30");
 struct EngineMode { virtual ~EngineMode() {} int x = 0; };
 static void openWindow(void* e, void* mixable, int slot, void* mode) { auto* f = (Effects*)e; f->mixable = mixable; f->slot = slot; f->mode = mode; ++f->n; }
 // a plugin with the places of the vtable of juce::AudioPluginInstance, and one where that is not the first base
@@ -180,7 +182,7 @@ int main()
     }
     int64_t v[5] = {};
     call(0, v, 0); if (v[0] != 1 || v[1] != livelib::kInterface) { printf("version\n"); return 1; }
-    if (lua(10, 0, 0, 0, 0) || lua(46, 0, 0, 0, 0) || lua(-1, 0, 0, 0, 0) || lua(17, 0, 0, 0, 0, 4) || lua(17, 0, 0, 0, 0, 0x13, 1)) { printf("not refused\n"); return 1; }
+    if (lua(10, 0, 0, 0, 0) || lua(47, 0, 0, 0, 0) || lua(-1, 0, 0, 0, 0) || lua(17, 0, 0, 0, 0, 4) || lua(17, 0, 0, 0, 0, 0x13, 1)) { printf("not refused\n"); return 1; }
     Block* seq = new Block; Block* rec = new Block; Block* recorder = new Block; Block* head = new Block; Block* metro = new Block; Block* clip = new Block; Block* matrix = new Block;
     static MpcEngine* volatile engine; engine = new MpcEngine; static MpcEngine* volatile empty; empty = new MpcEngine;
     engine->at.put(0x5f8 - 8, seq); engine->at.put(0x4b8 - 8, clip); engine->at.put(0xa80 - 8, matrix); seq->put(0x698, recorder); recorder->put(0x778, head); head->put(0x130, rec); seq->put(0x690, metro);
@@ -365,6 +367,7 @@ int main()
         akai->info = (const char**)0x4242424242; fx(1, akai); if (!is(1, 0x204, "")) { printf("a broken name\n"); return 1; }
         call(dp, v, 22, 0, a + 1, b); if (v[0]) { printf("inserts of another track\n"); return 1; }
         // cmd 23: the window of one effect
+        call(0, v, 46); if (v[0]) { printf("shown without the function\n"); return 1; }
         call(-1, v, 23); if (v[0] || v[1]) { printf("window without the function\n"); return 1; }
         livelib::g_open = (uint64_t)(uintptr_t)&openWindow; static Effects* volatile effects; effects = new Effects; static EngineMode* volatile mode; mode = new EngineMode;
         call(-1, v, 23); if (v[0] || !v[1] || v[2]) { printf("window without the objects\n"); return 1; }
@@ -374,6 +377,16 @@ int main()
         list->slots[1] = nullptr; call(dp, v, 23, 1, a, b); if (v[0] != -2) { printf("window of nothing\n"); return 1; }
         call(dp, v, 23, 2, a, b + 1); if (v[0] != -2) { printf("window of another track\n"); return 1; } call(99, v, 23, 2, a, b); if (v[0] != -2 || effects->n != 1) { printf("window of no track\n"); return 1; }
         std::thread([&] { call(dp, v, 23, 2, a, b); }).join(); if (v[0] != -1) { printf("window on another thread\n"); return 1; }
+        // cmd 46: which one it shows
+        auto* session = new EditEffectSession; session->mixable = (char*)drum->x->owner + 0x78; session->slot = 2;
+        call(0, v, 46); if (v[0] != -2) { printf("shown before the first window\n"); return 1; }
+        effects->session = new OtherEffect; call(0, v, 46); if (v[0] != -2) { printf("shown: another class\n"); return 1; }
+        effects->session = session; call(0, v, 46); if (v[0] != 1 || v[1] != dp || v[2] != 2 || v[3] != a || v[4] != b) { printf("shown: %lld %lld %lld\n", (long long)v[0], (long long)v[1], (long long)v[2]); return 1; }
+        session->mixable = (char*)submix->strip + 0x78; session->slot = 0; call(0, v, 46); if (v[0] != 1 || v[1] == dp || v[2]) { printf("shown on a submix\n"); return 1; }
+        session->mixable = (void*)0x4242424242; call(0, v, 46); if (v[0] != -2 || v[1]) { printf("shown on a track that is gone\n"); return 1; }
+        session->mixable = (char*)drum->x->owner + 0x78; session->slot = -1; call(0, v, 46); if (v[0] != -2) { printf("shown: no slot\n"); return 1; }
+        session->mixable = nullptr; call(0, v, 46); if (v[0] != -2) { printf("shown: nothing\n"); return 1; }
+        std::thread([&] { call(0, v, 46); }).join(); if (v[0] != -1) { printf("shown on another thread\n"); return 1; }
         engine->at.put(0x720 - 8, new Effects); call(dp, v, 23, 2, a, b); if (v[0] || effects->n != 1) { printf("two of them\n"); return 1; }
         engine->at.put<uint64_t>(0x700 - 8, 0); engine->at.put<uint64_t>(0x720 - 8, 0);
         call(99, v, 22, 0, a, b); if (v[0]) { printf("inserts of no track\n"); return 1; }

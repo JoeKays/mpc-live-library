@@ -6,7 +6,7 @@
 -- A key is made from a track's name (M.key), so a changed list of tracks never hits the wrong one. A status is a number: 1 = done,
 -- 0 = not in this MPC OS, -1 = wrong thread, -2 = no such thing (another track, clip or value), -3 see there.
 return (function()
-  local M = { INTERFACE = 8, PATHS = { "/data/mpc-addins/live-library/live-library.so" } }
+  local M = { INTERFACE = 9, PATHS = { "/data/mpc-addins/live-library/live-library.so" } }
   local fn, file
   local function low(v) return v & 0xFFFFFFFF end
   local function ask(f, cmd, a, b, c, d)
@@ -141,6 +141,14 @@ return (function()
   end
   -- The MPC opens the window of the effect. -> status, and three numbers that say what was found
   function M.openInsert(row, slot, key) return table.unpack(raw(23, row, slot, halves(key)), 1, 4) end
+
+  -- The effect whose window the MPC opened last -> row, slot, key; nil, status (-2 = none yet, or its track is new: scan again). It stays when the window
+  -- is closed, so ask only while mpc.engineMode.CurrentPopup.value is "Insert Effect Parameter Edit"
+  function M.shownInsert()
+    local r = raw(46)
+    if r[1] ~= 1 then return nil, r[1] end
+    return r[2], r[3], r[4] .. ":" .. r[5]
+  end
 
   -- ---------- plugins and their parameters: instruments and insert effects, those of Akai and AIR as well as VSTs
   -- place 0 = the instrument of a plugin track, 1-4 = insert effect -> { name, count, id, ... } for the functions below; nil, status (-2 = there is none).

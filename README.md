@@ -45,6 +45,7 @@ if ok then
     -- livelib.paramTextAt(p, 0, 0.5) -> the text it would have at 0.5, for menus; nothing is set
     -- livelib.presets(p) -> how many, the one that is chosen; livelib.presetName(p, n), livelib.setPreset(p, n)
     -- livelib.touchParam(p, 0, true) before and false after: as a finger on the knob, so the MPC can record automation
+    -- livelib.openInsert(0, 1, key) opens the window of the second insert; livelib.shownInsert() -> row, slot, key of the window that is open
     -- livelib.displays(p), displayValues, displayText, displayCurve: meters, reductions and curves of Akai's and AIR's plugins
   end
   livelib.setMode("track")                     -- the Q-Links
